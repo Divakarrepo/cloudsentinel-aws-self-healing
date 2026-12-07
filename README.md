@@ -148,7 +148,7 @@ cloudsentinel-aws-self-healing/
 │   └── lambda_function.py
 ├── cloudwatch/
 │   └── agent-config.json
-└── screenshots/                 # Add sanitized screenshots manually
+└── screenshots/                 
     ├── 01-cloudwatch-dashboard.png
     ├── 02-cloudwatch-alarms.png
     ├── 03-lambda-recovery.png
@@ -188,15 +188,6 @@ The screenshots directory and image files are a suggested manual addition; they 
 ## Cost and cleanup
 
 AWS services used here may incur charges, including EC2, EBS, CloudWatch custom metrics/alarms, SNS, Lambda, and S3. Check the AWS Billing console regularly. When the project is no longer needed, remove resources deliberately: EventBridge rules and targets, Lambda functions and roles/policies, CloudWatch alarms/dashboards, SNS topics/subscriptions, S3 objects/bucket, and EC2 resources. Preserve any evidence needed for your portfolio before deleting resources.
-
-## Next improvements
-
-- Add a dedicated service-health signal and carefully define which event is allowed to initiate recovery.
-- Add idempotency and duplicate-event handling.
-- Add structured failure handling and notification for recovery failures.
-- Tighten IAM permissions and move configuration values into Lambda environment variables.
-- Add sanitized architecture and test screenshots under `screenshots/`.
-- Add setup and testing guides as the project documentation grows.
 
 ## Learning outcomes
 
