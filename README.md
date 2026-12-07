@@ -1,8 +1,8 @@
 # CloudSentinel — AWS Infrastructure Monitoring & Controlled Self-Healing
 
-CloudSentinel is a hands-on AWS project that monitors a Linux EC2 instance, raises CloudWatch alarms, sends notifications through SNS, runs approved recovery commands through Systems Manager, and stores recovery records in Amazon S3.
+CloudSentinel is a hands-on AWS project that monitors a Linux EC2 instance, raises CloudWatch alarms, sends notifications through SNS, processes alarm events with EventBridge and Lambda, runs an explicitly approved recovery action through Systems Manager, and stores incident records in Amazon S3.
 
-> **Implementation status:** Linux monitoring, CloudWatch metrics/alarms, SNS notification testing, Lambda/SSM recovery, and S3 incident storage have been implemented and tested individually. A custom EventBridge test event successfully invoked Lambda. The production CloudWatch alarm → EventBridge → Lambda trigger path has **not yet been end-to-end verified**. Do not treat alarm-triggered automatic recovery as complete until that test is performed.
+> **Implementation status:** Linux monitoring, CloudWatch metrics/alarms, SNS notifications, the production CloudWatch alarm → EventBridge → Lambda → S3 incident-record path, a controlled Lambda → SSM recovery test, and S3 storage have been tested. Alarm-triggered incident recording is automated. Service recovery remains a separate, explicitly invoked controlled action; CPU, memory, and disk alarms do not automatically restart services.
 
 ## Goals
 
@@ -10,9 +10,10 @@ CloudSentinel is a hands-on AWS project that monitors a Linux EC2 instance, rais
 - Publish system metrics to a custom CloudWatch namespace.
 - Visualize infrastructure health in a CloudWatch dashboard.
 - Notify an administrator through SNS when configured alarms enter ALARM.
+- Process CloudWatch alarm state-change events through EventBridge and Lambda.
 - Restrict recovery to an explicitly approved service.
 - Execute recovery commands through AWS Systems Manager Run Command rather than inbound SSH.
-- Store structured recovery records in a private S3 bucket.
+- Store structured alarm and recovery records in a private S3 bucket.
 
 ## Architecture
 
@@ -33,14 +34,15 @@ flowchart TD
     EC2 --> Agent
     Agent --> CW
     CW --> SNS
-    CW -. alarm state-change event .-> EB
-    EB -. configured target; end-to-end trigger pending verification .-> Lambda
-    Lambda --> SSM
-    SSM --> EC2
-    Lambda --> S3
+    CW -->|ALARM state-change event| EB
+    EB -->|Verified production target| Lambda
+    Lambda -->|Alarm incident record| S3
+    Lambda -.->|Separate approved recovery action| SSM
+    SSM -.-> EC2
+    Lambda -->|Recovery record| S3
 ```
 
-The Lambda recovery action is currently validated by invoking a Lambda test event. The diagram shows the intended alarm-event integration; the live alarm-to-Lambda path still requires an end-to-end test.
+The production CloudWatch alarm → EventBridge → Lambda → S3 path was verified using a real CloudWatch CPU alarm transition. The CPU threshold was temporarily lowered for the test and then restored to 80%. The separate controlled recovery action was tested by invoking Lambda with an approved service action; it is not automatically triggered by resource-usage alarms.
 
 ## Technology stack
 
@@ -82,11 +84,13 @@ Configured alarms:
 
 The alarms use an 80% threshold and are configured to notify the `CloudSentinel-Alerts` SNS topic. SNS email delivery was tested.
 
-### 3. Lambda and EventBridge
+### 3. Production EventBridge and Lambda incident processing
 
-The Lambda source is stored at `lambda/lambda_function.py`. The `CloudSentinel-IncidentHandler` function uses Python and Boto3. A custom EventBridge test event was successfully routed to Lambda and verified in CloudWatch Logs.
+The Lambda source is stored at `lambda/lambda_function.py`. The `CloudSentinel-IncidentHandler` function uses Python and Boto3.
 
-The production EventBridge rule is configured to match CloudWatch alarm state changes for the three CloudSentinel alarms. Its real alarm-event path still needs end-to-end verification.
+The production EventBridge rule `CloudSentinel-Alarm-Rule` is enabled and matches ALARM state-change events for the three CloudSentinel alarms. The real production path was verified by temporarily lowering the CPU alarm threshold, observing the alarm enter ALARM, confirming Lambda invocation, and confirming a new JSON incident object in S3. The CPU threshold was then restored to 80%, and the alarm returned to OK.
+
+For a matching CloudWatch alarm event, Lambda records the alarm name, state, reason, event time and identifiers in S3. Non-ALARM state changes are ignored by the handler.
 
 ### 4. Controlled recovery through Systems Manager
 
@@ -94,32 +98,36 @@ Lambda can submit an `AWS-RunShellScript` command to the configured EC2 instance
 
 A Lambda test event with the action `recover-cloudwatch-agent` was executed successfully. The returned SSM command status was `Success`, and the service check returned `active`.
 
-This is a controlled recovery test, not evidence that every alarm automatically triggers recovery.
+This is a separate, explicitly invoked controlled recovery test. CPU, memory, and disk alarms currently create incident records only; they do not automatically restart services.
 
 ### 5. S3 incident history
 
-After a recovery execution, Lambda serializes the incident details as JSON and uploads the record to a private S3 bucket under a date-based key:
+Lambda stores structured JSON records in the private S3 bucket. Alarm events and recovery actions use separate prefixes:
 
 ```text
-incidents/YYYY/MM/DD/HH-MM-SS-COMMAND_ID.json
+incidents/
+├── alarms/YYYY/MM/DD/HH-MM-SS-LAMBDA_REQUEST_ID.json
+└── recovery/YYYY/MM/DD/HH-MM-SS-COMMAND_ID.json
 ```
 
-The upload was verified by checking the Lambda response and confirming the JSON object in S3.
+Both the production alarm-event upload and the controlled recovery upload were verified by confirming their JSON objects in S3.
 
-## Example recovery record
+## Example alarm incident record
 
-Values below are illustrative; do not commit real account identifiers, instance IDs, command IDs, or operational logs.
+Values below are illustrative; do not commit real account identifiers, instance IDs, request IDs, or operational logs.
 
 ```json
 {
   "project": "CloudSentinel",
+  "event_type": "CloudWatch Alarm State Change",
+  "event_id": "example-event-id",
+  "alarm_name": "CloudSentinel-High-CPU",
+  "alarm_state": "ALARM",
+  "alarm_reason": "Example threshold reason",
+  "event_time": "2026-12-07T00:00:00Z",
   "instance_id": "i-example",
-  "service": "amazon-cloudwatch-agent",
-  "recovery_status": "Success",
-  "command_id": "example-command-id",
-  "output": "active",
-  "error": "",
-  "timestamp": "2026-12-07T00:00:00+00:00"
+  "lambda_request_id": "example-request-id",
+  "recorded_at": "2026-12-07T00:00:01+00:00"
 }
 ```
 
@@ -159,11 +167,13 @@ The screenshots directory and image files are a suggested manual addition; they 
 | CloudWatch Agent | Service active; metrics published |
 | CloudWatch alarms | CPU, memory, and disk alarms reached OK |
 | SNS email | Test notification received |
-| Custom EventBridge test rule → Lambda | Invocation and Lambda logs verified |
+| Production CloudWatch alarm → EventBridge → Lambda | Real CPU alarm transition invoked Lambda |
+| Lambda alarm event → S3 | Alarm JSON object confirmed under `incidents/alarms/` |
 | Lambda → SSM read-only command | Run Command completed successfully |
 | Lambda controlled service recovery | SSM status Success; service output `active` |
-| Lambda → S3 incident upload | JSON object confirmed in private bucket |
-| Real CloudWatch alarm → production EventBridge rule → Lambda | **Pending end-to-end verification** |
+| Lambda recovery event → S3 | Recovery JSON object confirmed under `incidents/recovery/` |
+| Temporary EventBridge test rule | Deleted after production-path verification |
+| CPU alarm test configuration | Original 80% threshold restored; alarm returned to OK |
 
 ## Security notes
 
@@ -181,10 +191,10 @@ AWS services used here may incur charges, including EC2, EBS, CloudWatch custom 
 
 ## Next improvements
 
-- Verify the real CloudWatch alarm state-change event invokes the production EventBridge rule and Lambda.
-- Add a safe service-health signal and define which event is allowed to initiate recovery.
+- Add a dedicated service-health signal and carefully define which event is allowed to initiate recovery.
 - Add idempotency and duplicate-event handling.
 - Add structured failure handling and notification for recovery failures.
+- Tighten IAM permissions and move configuration values into Lambda environment variables.
 - Add sanitized architecture and test screenshots under `screenshots/`.
 - Add setup and testing guides as the project documentation grows.
 
