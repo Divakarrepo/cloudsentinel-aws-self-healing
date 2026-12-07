@@ -45,7 +45,8 @@ def run_ssm_command(commands, comment):
     return {
         "command_id": command_id,
         "status": "InProgress",
-        "output": "Command is still running"
+        "output": "Command is still running",
+        "error": ""
     }
 
 
@@ -53,7 +54,10 @@ def save_incident_to_s3(incident):
     timestamp = datetime.now(timezone.utc)
     file_name = timestamp.strftime("%Y/%m/%d/%H-%M-%S")
 
-    s3_key = f"incidents/{file_name}-{incident['command_id']}.json"
+    s3_key = (
+        f"incidents/recovery/{file_name}-"
+        f"{incident['command_id']}.json"
+    )
 
     s3.put_object(
         Bucket=S3_BUCKET,
@@ -65,8 +69,70 @@ def save_incident_to_s3(incident):
     return s3_key
 
 
+def save_alarm_event_to_s3(event, context):
+    detail = event.get("detail", {})
+    alarm_state = detail.get("state", {})
+
+    incident = {
+        "project": "CloudSentinel",
+        "event_type": "CloudWatch Alarm State Change",
+        "event_id": event.get("id"),
+        "alarm_name": detail.get("alarmName"),
+        "alarm_state": alarm_state.get("value"),
+        "alarm_reason": alarm_state.get("reason"),
+        "event_time": event.get("time"),
+        "instance_id": INSTANCE_ID,
+        "lambda_request_id": context.aws_request_id,
+        "recorded_at": datetime.now(timezone.utc).isoformat()
+    }
+
+    timestamp = datetime.now(timezone.utc)
+    file_name = timestamp.strftime("%Y/%m/%d/%H-%M-%S")
+    request_id = context.aws_request_id
+
+    s3_key = (
+        f"incidents/alarms/{file_name}-"
+        f"{request_id}.json"
+    )
+
+    s3.put_object(
+        Bucket=S3_BUCKET,
+        Key=s3_key,
+        Body=json.dumps(incident, indent=4),
+        ContentType="application/json"
+    )
+
+    incident["s3_record"] = s3_key
+
+    print(json.dumps(incident, indent=4))
+
+    return incident
+
+
 def lambda_handler(event, context):
 
+    # Handle CloudWatch alarm events from EventBridge
+    if (
+        event.get("source") == "aws.cloudwatch"
+        and event.get("detail-type") == "CloudWatch Alarm State Change"
+    ):
+        detail = event.get("detail", {})
+        state = detail.get("state", {}).get("value")
+
+        if state != "ALARM":
+            return {
+                "statusCode": 200,
+                "body": "Alarm event ignored because state is not ALARM"
+            }
+
+        incident = save_alarm_event_to_s3(event, context)
+
+        return {
+            "statusCode": 200,
+            "body": json.dumps(incident)
+        }
+
+    # Existing read-only service test
     action = event.get("action")
 
     if action == "ssm-readonly-test":
@@ -80,6 +146,7 @@ def lambda_handler(event, context):
             "body": json.dumps(result)
         }
 
+    # Existing approved service recovery
     if action == "recover-cloudwatch-agent":
 
         service = event.get("service")
@@ -121,5 +188,5 @@ def lambda_handler(event, context):
 
     return {
         "statusCode": 400,
-        "body": "Unsupported action"
+        "body": "Unsupported event or action"
     }
