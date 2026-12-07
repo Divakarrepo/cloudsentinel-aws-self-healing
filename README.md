@@ -60,7 +60,7 @@ The Lambda recovery action is currently validated by invoking a Lambda test even
 
 ### 1. Linux monitoring
 
-Bash scripts are stored under `/opt/cloudsentinel/scripts/` on the EC2 instance:
+Bash scripts are stored under `scripts/` in this repository and run from `/opt/cloudsentinel/scripts/` on the EC2 instance:
 
 - `cpu_monitor.sh` — calculates CPU utilization using `mpstat`.
 - `memory_monitor.sh` — calculates memory utilization using `free`.
@@ -68,11 +68,11 @@ Bash scripts are stored under `/opt/cloudsentinel/scripts/` on the EC2 instance:
 - `service_monitor.sh` — checks the CloudWatch Agent service state.
 - `health_check.sh` — runs the individual health checks.
 
-The master health check is scheduled through cron every five minutes. Logs are written under `/opt/cloudsentinel/logs/`.
+The master health check is scheduled through cron every five minutes. Logs are written under `/opt/cloudsentinel/logs/` on the EC2 instance and should not be committed.
 
 ### 2. CloudWatch monitoring
 
-The CloudWatch Agent publishes metrics in the `CloudSentinel` namespace, including CPU idle/user/system, memory used percentage, and disk used percentage. A dashboard named `CloudSentinel-Infrastructure-Dashboard` visualizes the metrics.
+The CloudWatch Agent configuration is stored at `cloudwatch/agent-config.json`. It publishes metrics in the `CloudSentinel` namespace, including CPU idle/user/system, memory used percentage, and disk used percentage. A dashboard named `CloudSentinel-Infrastructure-Dashboard` visualizes the metrics.
 
 Configured alarms:
 
@@ -84,7 +84,7 @@ The alarms use an 80% threshold and are configured to notify the `CloudSentinel-
 
 ### 3. Lambda and EventBridge
 
-The `CloudSentinel-IncidentHandler` Lambda function uses Python and Boto3. A custom EventBridge test event was successfully routed to Lambda and verified in CloudWatch Logs.
+The Lambda source is stored at `lambda/lambda_function.py`. The `CloudSentinel-IncidentHandler` function uses Python and Boto3. A custom EventBridge test event was successfully routed to Lambda and verified in CloudWatch Logs.
 
 The production EventBridge rule is configured to match CloudWatch alarm state changes for the three CloudSentinel alarms. Its real alarm-event path still needs end-to-end verification.
 
@@ -125,15 +125,11 @@ Values below are illustrative; do not commit real account identifiers, instance 
 
 ## Repository layout
 
-The repository documentation and source files are being organized as the project is published. The intended layout is:
-
 ```text
 cloudsentinel-aws-self-healing/
 ├── README.md
-├── LICENSE
 ├── .gitignore
-├── architecture/
-│   └── cloudsentinel-architecture.png
+├── LICENSE
 ├── scripts/
 │   ├── cpu_monitor.sh
 │   ├── memory_monitor.sh
@@ -144,15 +140,15 @@ cloudsentinel-aws-self-healing/
 │   └── lambda_function.py
 ├── cloudwatch/
 │   └── agent-config.json
-├── docs/
-│   ├── setup-guide.md
-│   ├── testing.md
-│   └── screenshots/
-└── sample-incidents/
-    └── recovery-success.json
+└── screenshots/                 # Add sanitized screenshots manually
+    ├── 01-cloudwatch-dashboard.png
+    ├── 02-cloudwatch-alarms.png
+    ├── 03-lambda-recovery.png
+    ├── 04-s3-incident-record.png
+    └── 05-eventbridge-rule.png
 ```
 
-Only files actually committed to this repository should be considered available; this tree is the planned organization.
+The screenshots directory and image files are a suggested manual addition; they are not included until you create and commit them.
 
 ## Validation performed
 
@@ -189,8 +185,8 @@ AWS services used here may incur charges, including EC2, EBS, CloudWatch custom 
 - Add a safe service-health signal and define which event is allowed to initiate recovery.
 - Add idempotency and duplicate-event handling.
 - Add structured failure handling and notification for recovery failures.
-- Add sanitized architecture and test screenshots.
-- Commit the Bash scripts, Lambda source, CloudWatch Agent configuration, and setup/testing guides into this repository.
+- Add sanitized architecture and test screenshots under `screenshots/`.
+- Add setup and testing guides as the project documentation grows.
 
 ## Learning outcomes
 
